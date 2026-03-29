@@ -6,4 +6,5 @@ pub mod provider;
 pub mod proxy;
 pub mod router;
 pub mod storage;
+pub mod tokenizer;
 pub mod ui;

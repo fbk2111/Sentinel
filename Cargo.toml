@@ -33,7 +33,14 @@ candle-core = "0.8.2"
 candle-nn = "0.8.2"
 candle-transformers = "0.8.2"
 hf-hub = "0.4.1"
+tiktoken-rs = "0.6"
 tokenizers = "0.21"
+
+# OAuth and security
+chacha20poly1305 = "0.10"
+sha2 = "0.10"
+base64 = "0.21"
+hex = "0.4"
 
 [dev-dependencies]
 wiremock = "0.6"
@@ -45,3 +52,11 @@ futures = "0.3"
 [[example]]
 name = "benchmark_runner"
 path = "examples/benchmark_runner.rs"
+
+# Build configuration for musl (Alpine Linux compatibility)
+[profile.release]
+opt-level = 3
+lto = true
+
+[target.x86_64-unknown-linux-musl]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -30,7 +30,7 @@ impl GeminiProvider {
                     _ => "user".to_string(),
                 },
                 parts: vec![GeminiPart {
-                    text: msg.content.clone(),
+                    text: msg.content.as_ref().map(|c| c.text_only()).unwrap_or_default(),
                 }],
             }
         }).collect();
@@ -63,7 +63,9 @@ impl GeminiProvider {
                 index: index as u32,
                 message: ChatMessage {
                     role: "assistant".to_string(),
-                    content,
+                    content: Some(crate::provider::MessageContent::Text(content)),
+                    tool_calls: None,
+                    tool_call_id: None,
                 },
                 finish_reason: candidate.finish_reason.map(|reason| {
                     match reason.as_str() {
@@ -168,6 +170,7 @@ impl LlmProvider for GeminiProvider {
                                     let delta = ChatChunkDelta {
                                         role: Some("assistant".to_string()),
                                         content: if content.is_empty() { None } else { Some(content) },
+                                        tool_calls: None,
                                     };
 
                                     let chunk = ChatResponseChunk {

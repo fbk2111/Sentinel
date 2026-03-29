@@ -225,7 +225,7 @@ impl SemanticCache {
         // Combine all messages into a single prompt for embedding
         let combined_prompt = request.messages
             .iter()
-            .map(|msg| format!("{}: {}", msg.role, msg.content))
+            .map(|msg| format!("{}: {}", msg.role, msg.content.as_ref().map(|c| c.text_only()).unwrap_or_default()))
             .collect::<Vec<_>>()
             .join("\n");
         

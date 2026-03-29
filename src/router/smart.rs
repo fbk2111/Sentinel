@@ -1,5 +1,5 @@
 use crate::provider::{ChatRequest, ChatResponse, LlmProvider};
-use crate::storage::db::Database;
+use crate::storage::db::{Database, RequestLog};
 use crate::cost::optimization::{CostOptimizer, OptimizationSuggestion};
 use std::sync::Arc;
 use std::collections::HashMap;
@@ -64,7 +64,7 @@ impl SmartRouter {
         providers: HashMap<String, Arc<dyn LlmProvider>>,
     ) -> Self {
         let reasoning_chains = Self::default_reasoning_chains();
-        
+
         Self {
             config,
             db,
@@ -81,6 +81,22 @@ impl SmartRouter {
         if let Some(mapped_model) = self.config.endpoints.get(endpoint) {
             debug!("Using explicit mapping for endpoint {}: {}", endpoint, mapped_model);
             request.model = mapped_model.clone();
+            let _ = self.db.log_request(&crate::storage::db::RequestLog {
+                id: Uuid::new_v4(),
+                timestamp: Utc::now(),
+                provider: "router".to_string(),
+                model: request.model.clone(),
+                input_tokens: 0,
+                output_tokens: 0,
+                latency_ms: 0,
+                cost_usd: 0.0,
+                cost_saved: 0.0,
+                quality_score: 0.0,
+                cache_hit: false,
+                pii_redacted: false,
+                status: "routed".to_string(),
+                error_message: None,
+            }).await;
             return Ok(RoutingDecision::Direct(request));
         }
 
@@ -89,11 +105,27 @@ impl SmartRouter {
         }
 
         debug!("Smart routing request for model: {}", request.model);
-        
+
         // Step 1: Assess complexity for potential reasoning chains
         let complexity = self.assess_complexity(&request);
         if let Some(chain) = self.select_reasoning_chain(complexity) {
             info!("Routing to reasoning chain: {}", chain.name);
+            let _ = self.db.log_request(&crate::storage::db::RequestLog {
+                id: Uuid::new_v4(),
+                timestamp: Utc::now(),
+                provider: "router".to_string(),
+                model: request.model.clone(),
+                input_tokens: 0,
+                output_tokens: 0,
+                latency_ms: 0,
+                cost_usd: 0.0,
+                cost_saved: 0.0,
+                quality_score: 0.0,
+                cache_hit: false,
+                pii_redacted: false,
+                status: "routed".to_string(),
+                error_message: None,
+            }).await;
             return Ok(RoutingDecision::Chain(chain, request));
         }
 
@@ -105,19 +137,67 @@ impl SmartRouter {
         if let Some(ab_test_model) = self.check_ab_test(&request).await? {
             info!("A/B testing: routing to {}", ab_test_model);
             request.model = ab_test_model;
+            let _ = self.db.log_request(&crate::storage::db::RequestLog {
+                id: Uuid::new_v4(),
+                timestamp: Utc::now(),
+                provider: "router".to_string(),
+                model: request.model.clone(),
+                input_tokens: 0,
+                output_tokens: 0,
+                latency_ms: 0,
+                cost_usd: 0.0,
+                cost_saved: 0.0,
+                quality_score: 0.0,
+                cache_hit: false,
+                pii_redacted: false,
+                status: "routed".to_string(),
+                error_message: None,
+            }).await;
             return Ok(RoutingDecision::AbTest(request));
         }
 
         // Step 4: Apply optimization if found and confidence is high
         if let Some(opt) = optimization {
             if opt.confidence_score > 0.7 && self.should_apply_optimization(&opt) {
-                info!("Applying optimization: {} -> {} ({}% savings)", 
+                info!("Applying optimization: {} -> {} ({}% savings)",
                      opt.original_model, opt.suggested_model, opt.potential_savings_percent);
                 request.model = opt.suggested_model.clone();
+                let _ = self.db.log_request(&crate::storage::db::RequestLog {
+                    id: Uuid::new_v4(),
+                    timestamp: Utc::now(),
+                    provider: "router".to_string(),
+                    model: request.model.clone(),
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    latency_ms: 0,
+                    cost_usd: 0.0,
+                    cost_saved: 0.0,
+                    quality_score: 0.0,
+                    cache_hit: false,
+                    pii_redacted: false,
+                    status: "routed".to_string(),
+                    error_message: None,
+                }).await;
                 return Ok(RoutingDecision::Optimized(request, opt));
             }
         }
 
+        let _ = self.db.log_request(&crate::storage::db::RequestLog {
+            id: Uuid::new_v4(),
+            timestamp: Utc::now(),
+            provider: "router".to_string(),
+            model: request.model.clone(),
+            input_tokens: 0,
+            output_tokens: 0,
+            latency_ms: 0,
+            cost_usd: 0.0,
+            cost_saved: 0.0,
+            quality_score: 0.0,
+            cache_hit: false,
+            pii_redacted: false,
+            status: "routed".to_string(),
+            error_message: None,
+        }).await;
         Ok(RoutingDecision::Direct(request))
     }
 
@@ -127,15 +207,15 @@ impl SmartRouter {
             RoutingDecision::Direct(request) => {
                 self.execute_with_fallback(request, "direct", None).await
             },
-            
+
             RoutingDecision::Optimized(request, optimization) => {
                 self.execute_with_fallback(request, "optimized", Some(optimization)).await
             },
-            
+
             RoutingDecision::Chain(chain, original_request) => {
                 self.execute_reasoning_chain(chain, original_request).await
             },
-            
+
             RoutingDecision::AbTest(request) => {
                 self.execute_with_fallback(request, "ab_test", None).await
             }
@@ -153,12 +233,10 @@ impl SmartRouter {
         let mut attempts = 0;
         let mut models_used = Vec::new();
         let mut quality_scores = Vec::new();
-        let mut total_latency = 0u32;
-        let mut final_response = None;
         let mut final_routing_type = routing_type.to_string();
         let start_routing_time = std::time::Instant::now();
 
-        loop {
+        let result = loop {
             attempts += 1;
             models_used.push(current_model.clone());
 
@@ -168,17 +246,14 @@ impl SmartRouter {
                 ..request.clone()
             }).await;
 
-            total_latency = start_routing_time.elapsed().as_millis() as u32;
-
             match result {
                 Ok(response) => {
                     let quality = self.score_response_quality(&response, "general");
 
                     // Check if quality is sufficient or we should fallback
                     if quality >= self.config.quality_threshold || attempts >= 2 || current_model.contains("claude") {
-                        final_response = Some(response);
                         quality_scores.push(quality);
-                        break;
+                        break Ok(response);
                     } else {
                         info!("Low quality response from {} (score: {:.2}). Attempting quality rescue.", current_model, quality);
                         quality_scores.push(quality);
@@ -189,7 +264,7 @@ impl SmartRouter {
                     warn!("Request to {} failed: {}. Attempting fallback.", current_model, e);
                     final_routing_type = "fallback".to_string();
                     if attempts >= 2 {
-                        return Err(e);
+                        break Err(e);
                     }
                 }
             }
@@ -209,10 +284,12 @@ impl SmartRouter {
                     current_model = "gpt-4o".to_string(); // Default fallback
                 }
             }
-        }
+        };
+
+        let total_latency = start_routing_time.elapsed().as_millis() as u32;
 
         Ok(SmartRoutingResult {
-            response: final_response.expect("Should have a response"),
+            response: result?,
             routing_type: final_routing_type,
             models_used,
             total_latency,
@@ -236,20 +313,22 @@ impl SmartRouter {
 
         for (i, step) in chain.steps.iter().enumerate() {
             info!("Executing chain step {}: {} with {}", i + 1, step.purpose, step.model);
-            
+
             let step_request = ChatRequest {
                 model: step.model.clone(),
                 messages: current_messages.clone(),
                 stream: false,
                 temperature: step.temperature.or(original_request.temperature),
                 max_tokens: step.max_tokens.or(original_request.max_tokens),
+                tools: None,
+                tool_choice: None,
             };
 
             let provider = self.get_provider(&step.model)?;
             let step_start = std::time::Instant::now();
             let step_response = provider.chat_completion(step_request).await?;
             let step_latency = step_start.elapsed().as_millis() as u32;
-            
+
             total_latency += step_latency;
             models_used.push(step.model.clone());
 
@@ -259,18 +338,12 @@ impl SmartRouter {
 
             // Add the response to context for next step
             if let Some(choice) = step_response.choices.first() {
-                current_messages.push(crate::provider::ChatMessage {
-                    role: "assistant".to_string(),
-                    content: choice.message.content.clone(),
-                });
-                
+                current_messages.push(crate::provider::ChatMessage::text("assistant", choice.message.content.as_ref().map(|c| c.text_only()).unwrap_or_default()));
+
                 // If this is not the last step, add a context message for the next model
                 if i < chain.steps.len() - 1 {
                     let next_step = &chain.steps[i + 1];
-                    current_messages.push(crate::provider::ChatMessage {
-                        role: "user".to_string(),
-                        content: format!("Now, please {} the above response.", next_step.purpose),
-                    });
+                    current_messages.push(crate::provider::ChatMessage::text("user", format!("Now, please {} the above response.", next_step.purpose)));
                 }
             }
         }
@@ -293,8 +366,8 @@ impl SmartRouter {
         let final_content = messages.iter()
             .rev()
             .find(|msg| msg.role == "assistant")
-            .map(|msg| msg.content.clone())
-            .unwrap_or_else(|| "Chain execution completed".to_string());
+            .and_then(|msg| msg.content.clone())
+            .unwrap_or_else(|| crate::provider::MessageContent::Text("Chain execution completed".to_string()));
 
         ChatResponse {
             id: Uuid::new_v4().to_string(),
@@ -303,10 +376,7 @@ impl SmartRouter {
             model: format!("chain:{}", chain.name),
             choices: vec![crate::provider::ChatChoice {
                 index: 0,
-                message: crate::provider::ChatMessage {
-                    role: "assistant".to_string(),
-                    content: final_content,
-                },
+                message: crate::provider::ChatMessage::text("assistant", final_content.text_only()),
                 finish_reason: Some("stop".to_string()),
             }],
             usage: None, // TODO: Calculate combined usage
@@ -316,9 +386,9 @@ impl SmartRouter {
     fn score_response_quality(&self, response: &ChatResponse, purpose: &str) -> f32 {
         // Simple heuristic quality scoring
         if let Some(choice) = response.choices.first() {
-            let content = &choice.message.content;
+            let content = choice.message.content.as_ref().map(|c| c.text_only()).unwrap_or_default();
             let mut score: f32 = 0.5; // Base score
-            
+
             // Length-based scoring (not too short, not too verbose)
             match content.len() {
                 0..=10 => score *= 0.3,
@@ -327,11 +397,11 @@ impl SmartRouter {
                 501..=2000 => score *= 0.9,
                 _ => score *= 0.8,
             }
-            
+
             // Purpose-specific scoring
             match purpose {
                 "analyze" => {
-                    if content.to_lowercase().contains("because") || 
+                    if content.to_lowercase().contains("because") ||
                        content.to_lowercase().contains("therefore") {
                         score *= 1.2;
                     }
@@ -342,14 +412,14 @@ impl SmartRouter {
                     }
                 },
                 "verify" => {
-                    if content.to_lowercase().contains("correct") || 
+                    if content.to_lowercase().contains("correct") ||
                        content.to_lowercase().contains("accurate") {
                         score *= 1.1;
                     }
                 },
                 _ => {}
             }
-            
+
             score.min(1.0)
         } else {
             0.1 // Very low score for empty response
@@ -370,11 +440,18 @@ impl SmartRouter {
 
     async fn check_ab_test(&self, request: &ChatRequest) -> Result<Option<String>> {
         let mut rng = rand::thread_rng();
-        
+
         // Find active A/B test for this model
         for ab_test in self.ab_tests.values() {
             if ab_test.active && ab_test.models.contains(&request.model) {
-                let test_roll: f32 = rng.gen();
+                // Check if test has been running long enough (at least 1 hour)
+                let elapsed = Utc::now().signed_duration_since(ab_test.start_time);
+                if elapsed.num_hours() < 1 {
+                    debug!("A/B test '{}' still in warm-up period ({}min elapsed)", ab_test.name, elapsed.num_minutes());
+                    continue;
+                }
+
+                let test_roll: f32 = rng.r#gen();
                 let mut cumulative = 0.0;
 
                 for (i, &split) in ab_test.traffic_split.iter().enumerate() {
@@ -394,12 +471,12 @@ impl SmartRouter {
         if optimization.quality_impact < -0.2 {
             return false; // Too much quality loss
         }
-        
+
         // Only apply if savings are significant
         if optimization.potential_savings_percent < 15.0 {
             return false;
         }
-        
+
         true
     }
 
@@ -518,14 +595,14 @@ mod tests {
     #[test]
     fn test_complexity_based_chain_selection() {
         let chains = SmartRouter::default_reasoning_chains();
-        
+
         // Simple request shouldn't trigger any chain
         let simple_complexity = 0.3;
         let selected = chains.iter()
             .filter(|chain| simple_complexity >= chain.complexity_threshold)
             .max_by(|a, b| a.complexity_threshold.partial_cmp(&b.complexity_threshold).unwrap());
         assert!(selected.is_none());
-        
+
         // Complex request should trigger highest applicable chain
         let complex_complexity = 0.9;
         let selected = chains.iter()

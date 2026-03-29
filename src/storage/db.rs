@@ -189,7 +189,9 @@ impl Database {
                 AVG(latency_ms),
                 SUM(cache_hit),
                 SUM(pii_redacted),
-                SUM(COALESCE(cost_saved, 0.0))
+                SUM(COALESCE(cost_saved, 0.0)),
+                SUM(COALESCE(input_tokens, 0)),
+                SUM(COALESCE(output_tokens, 0))
              FROM logs",
             (),
         ).await?;
@@ -219,6 +221,8 @@ impl Database {
                 "pii_redacted": row.get::<u32>(4).unwrap_or(0),
                 "total_saved": total_saved,
                 "monthly_saved": monthly_saved,
+                "total_input_tokens": row.get::<u32>(6).unwrap_or(0),
+                "total_output_tokens": row.get::<u32>(7).unwrap_or(0),
             }))
         } else {
             Ok(serde_json::json!({}))

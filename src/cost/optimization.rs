@@ -177,13 +177,13 @@ impl CostOptimizer {
     /// Fast complexity assessment - returns tier instead of exact score
     fn assess_complexity_tier(&self, request: &ChatRequest) -> &'static str {
         let total_chars: usize = request.messages.iter()
-            .map(|m| m.content.len())
+            .map(|m| m.content.as_ref().map(|c| c.text_only().len()).unwrap_or(0))
             .sum();
         
         // Fast heuristic based on input length and keywords
         if total_chars < 50 {
             "simple"
-        } else if total_chars > 500 || self.has_complex_keywords(&request.messages[0].content) {
+        } else if total_chars > 500 || self.has_complex_keywords(&request.messages[0].content.as_ref().map(|c| c.text_only()).unwrap_or_default()) {
             "complex"
         } else {
             "medium"
@@ -301,14 +301,14 @@ impl CostOptimizer {
         
         // Token count estimation (rough)
         let total_chars: usize = request.messages.iter()
-            .map(|m| m.content.len())
+            .map(|m| m.content.as_ref().map(|c| c.text_only().len()).unwrap_or(0))
             .sum();
         let estimated_tokens = total_chars / 4; // Rough tokens = chars/4
         complexity += (estimated_tokens as f32 / 4000.0).min(0.3); // Up to 0.3 for length
         
         // Content analysis
         let combined_content = request.messages.iter()
-            .map(|m| m.content.as_str())
+            .filter_map(|m| m.content.as_ref().map(|c| c.text_only()))
             .collect::<Vec<_>>()
             .join(" ")
             .to_lowercase();
@@ -443,17 +443,33 @@ impl CostOptimizer {
                 let alt_qpd = if alt_cost > 0.0 { alt_perf.avg_quality as f64 / alt_cost } else { 0.0 };
                 
                 if alt_qpd > current_qpd && alt_qpd > best_score {
-                    best_score = alt_qpd;
+                    // Factor in latency: prefer faster models when quality/cost is equal
+                    let latency_factor = if alt_perf.avg_latency < current_perf.avg_latency { 1.05 } else { 1.0 };
+                    let adjusted_score = alt_qpd * latency_factor;
+
+                    if adjusted_score > best_score {
+                        best_score = adjusted_score;
+                    }
+
                     let savings_percent = if current_cost > 0.0 {
                         ((current_cost - alt_cost) / current_cost * 100.0) as f32
                     } else { 0.0 };
-                    
+
+                    // Use total_requests to boost confidence for well-tested models
+                    let confidence_boost = (alt_perf.total_requests as f32 / 100.0).min(0.2);
+                    let final_confidence = (alt_perf.confidence + confidence_boost).min(1.0);
+
                     best_alternative = Some(OptimizationSuggestion {
                         original_model: current_model.to_string(),
                         suggested_model: alternative.to_string(),
                         potential_savings_percent: savings_percent,
-                        confidence_score: alt_perf.confidence,
-                        reason: format!("{} offers better quality per dollar for medium complexity tasks", alternative),
+                        confidence_score: final_confidence,
+                        reason: format!(
+                            "{} offers better quality per dollar ({:.2} vs {:.2}), latency: {:.0}ms vs {:.0}ms, cost/token: ${:.6}",
+                            alternative, alt_qpd, current_qpd,
+                            alt_perf.avg_latency, current_perf.avg_latency,
+                            alt_perf.cost_per_token
+                        ),
                         quality_impact: alt_perf.avg_quality - current_perf.avg_quality,
                     });
                 }
@@ -470,7 +486,17 @@ impl CostOptimizer {
             cache.get(from_model),
             cache.get(to_model)
         ) {
-            return to_perf.avg_quality - from_perf.avg_quality;
+            // Factor in cost efficiency and request volume for confidence weighting
+            let cost_ratio = if from_perf.cost_per_token > 0.0 {
+                (to_perf.cost_per_token / from_perf.cost_per_token) as f32
+            } else { 1.0 };
+
+            // More requests = more confidence in quality data
+            let volume_weight = (to_perf.total_requests.min(from_perf.total_requests) as f32 / 100.0).min(1.0);
+
+            // Adjusted quality: raw quality diff, scaled by cost ratio and volume confidence
+            let raw_diff = to_perf.avg_quality - from_perf.avg_quality;
+            return raw_diff * (1.0 / cost_ratio.max(0.1)) * (0.5 + 0.5 * volume_weight);
         }
         
         // Otherwise, use model tier estimates
@@ -519,10 +545,11 @@ impl CostOptimizer {
         for msg in &request.messages {
             context.consume(msg.role.as_bytes());
             // Hash first 200 chars to group similar prompts while preserving privacy
-            let content_preview = if msg.content.len() > 200 {
-                &msg.content[..200]
+            let content = msg.content.as_ref().map(|c| c.text_only()).unwrap_or_default();
+            let content_preview = if content.len() > 200 {
+                &content[..200]
             } else {
-                &msg.content
+                &content
             };
             context.consume(content_preview.as_bytes());
         }
@@ -544,13 +571,12 @@ mod tests {
         // Simple request
         let simple_request = ChatRequest {
             model: "gpt-4o".to_string(),
-            messages: vec![ChatMessage {
-                role: "user".to_string(),
-                content: "Hi there!".to_string(),
-            }],
+            messages: vec![ChatMessage::text("user", "Hi there!")],
             stream: false,
             temperature: None,
             max_tokens: None,
+            tools: None,
+            tool_choice: None,
         };
         
         assert!(optimizer.assess_complexity(&simple_request) < 0.3);
@@ -558,13 +584,12 @@ mod tests {
         // Complex request
         let complex_request = ChatRequest {
             model: "gpt-4o".to_string(),
-            messages: vec![ChatMessage {
-                role: "user".to_string(),
-                content: "Please analyze this complex algorithm and provide a detailed explanation of its time complexity, including mathematical proof and code optimization suggestions.".to_string(),
-            }],
+            messages: vec![ChatMessage::text("user", "Please analyze this complex algorithm and provide a detailed explanation of its time complexity, including mathematical proof and code optimization suggestions.")],
             stream: false,
             temperature: Some(0.8),
             max_tokens: None,
+            tools: None,
+            tool_choice: None,
         };
         
         assert!(optimizer.assess_complexity(&complex_request) > 0.7);

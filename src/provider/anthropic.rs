@@ -92,7 +92,7 @@ impl LlmProvider for AnthropicProvider {
             model: request.model.clone(),
             messages: request.messages.iter().map(|m| AnthropicMessage {
                 role: m.role.clone(),
-                content: m.content.clone(),
+                content: m.content.as_ref().map(|c| c.text_only()).unwrap_or_default(),
             }).collect(),
             max_tokens: request.max_tokens.unwrap_or(1024),
             temperature: request.temperature,
@@ -123,7 +123,9 @@ impl LlmProvider for AnthropicProvider {
                 index: 0,
                 message: ChatMessage {
                     role: anth_res.role,
-                    content: anth_res.content.first().map(|c| c.text.clone()).unwrap_or_default(),
+                    content: Some(crate::provider::MessageContent::Text(anth_res.content.first().map(|c| c.text.clone()).unwrap_or_default())),
+                    tool_calls: None,
+                    tool_call_id: None,
                 },
                 finish_reason: Some("stop".to_string()),
             }],
@@ -142,7 +144,7 @@ impl LlmProvider for AnthropicProvider {
             model: request.model.clone(),
             messages: request.messages.iter().map(|m| AnthropicMessage {
                 role: m.role.clone(),
-                content: m.content.clone(),
+                content: m.content.as_ref().map(|c| c.text_only()).unwrap_or_default(),
             }).collect(),
             max_tokens: request.max_tokens.unwrap_or(1024),
             temperature: request.temperature,
@@ -195,6 +197,7 @@ impl LlmProvider for AnthropicProvider {
                                                         delta: ChatChunkDelta {
                                                             role: None,
                                                             content: Some(text),
+                                                            tool_calls: None,
                                                         },
                                                         finish_reason: None,
                                                     }],
